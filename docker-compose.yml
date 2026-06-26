@@ -1,0 +1,31 @@
+services:
+  target-cart-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: target-cart-mcp:latest
+    container_name: target-cart-mcp
+    volumes:
+      - /home/matt/target-cart-mcp/data/.striderlabs:/root/.striderlabs
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8000/health 2>/dev/null || exit 1"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    shm_size: '256m'
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 512M
+    networks:
+      - homelab
+
+networks:
+  homelab:
+    external: true
+    name: homelab
