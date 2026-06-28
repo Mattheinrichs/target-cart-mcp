@@ -1,20 +1,15 @@
 #!/usr/bin/env node
-import { Server, StdioServerTransport, } from "@modelcontextprotocol/server";
-import { withPage, navigateToTarget, saveSessionCookies } from "./browser.js";
-import { isLoggedIn, loadAuth, saveAuth, clearCookies, } from "./session.js";
+import { Server } from "@modelcontextprotocol/server";
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { withPage } from "./browser.js";
+import https from "https";
+
 // ─── Server setup ─────────────────────────────────────────────────────────────
 const server = new Server({ name: "target", version: "0.1.0" }, { capabilities: { tools: {} } });
+
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 server.setRequestHandler("tools/list", async () => ({
     tools: [
-                    headless: {
-                        type: "boolean",
-                        description: "Run browser in headless mode (default: true). Set false to see browser window.",
-                    },
-                },
-                required: ["email", "password"],
-            },
-        },
         {
             name: "search_products",
             description: "Search Target products by query with optional filters",
@@ -82,51 +77,34 @@ server.setRequestHandler("tools/list", async () => ({
                 },
             },
         },
-                    fulfillment: {
-                        type: "string",
-                        enum: ["pickup", "shipping", "delivery"],
-                        description: "Fulfillment method (default: shipping)",
-                    },
-                },
-            },
-        },
-                },
-                required: [],
-            },
-        },
-                },
-            },
-        },
-                required: ["order_id"],
-            },
-        },
-            {
-                name: "create_share_a_cart_link",
-                description: "Build a Shopping Cart Share link for Target from a list of TCINs. Returns a shoppingcartshare.com/shared/cart/XXXXX URL the user can open in their browser with the Shopping Cart Share extension to load items into their Target cart.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
+        {
+            name: "create_share_a_cart_link",
+            description: "Build a Shopping Cart Share link for Target from a list of TCINs. Returns a shoppingcartshare.com/shared/cart/XXXXX URL the user can open in their browser with the Shopping Cart Share extension to load items into their Target cart.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    items: {
+                        type: "array",
+                        description: "Array of items to add to the cart",
                         items: {
-                            type: "array",
-                            description: "Array of items to add to the cart",
-                            items: {
-                                type: "object",
-                                properties: {
-                                    tcin: { type: "string", description: "Target product TCIN" },
-                                    title: { type: "string", description: "Product title" },
-                                    quantity: { type: "number", description: "Quantity (default 1)" },
-                                    image: { type: "string", description: "Product image URL (optional)" },
-                                },
-                                required: ["tcin", "title"],
+                            type: "object",
+                            properties: {
+                                tcin: { type: "string", description: "Target product TCIN" },
+                                title: { type: "string", description: "Product title" },
+                                quantity: { type: "number", description: "Quantity (default 1)" },
+                                image: { type: "string", description: "Product image URL (optional)" },
                             },
+                            required: ["tcin", "title"],
                         },
-                        cart_title: { type: "string", description: "Cart title (optional, default: Grocery List)" },
                     },
-                    required: ["items"],
+                    cart_title: { type: "string", description: "Cart title (optional, default: Grocery List)" },
                 },
+                required: ["items"],
             },
+        },
     ],
 }));
+
 // ─── Tool handlers ─────────────────────────────────────────────────────────────
 server.setRequestHandler("tools/call", async (request) => {
     const { name, arguments: args } = request.params;
@@ -150,8 +128,8 @@ server.setRequestHandler("tools/call", async (request) => {
         return err(`Tool '${name}' failed: ${msg}`);
     }
 });
+
 async function handleCreateShareACartLink(items, cartTitle) {
-    const https = require('https');
     if (!items || items.length === 0) {
         return { content: [{ type: 'text', text: 'No items provided.' }] };
     }
@@ -200,89 +178,8 @@ async function handleCreateShareACartLink(items, cartTitle) {
         req.end();
     });
 }
+
 // ─── Handler implementations ───────────────────────────────────────────────────
-async function handleStatus() {
-    const loggedIn = isLoggedIn();
-    const auth = loadAuth();
-    if (!loggedIn) {
-        return ok("Not logged in. Use the `login` tool to authenticate with your Target account.");
-    }
-    return ok(`Logged in as: ${auth?.email ?? "unknown"}\n` +
-        `Name: ${auth?.name ?? "unknown"}\n` +
-        `Session established: ${auth?.loggedInAt ?? "unknown"}`);
-}
-async function handleLogin(email, password, headless) {
-    if (!email || !password) {
-        return err("email and password are required");
-    }
-    return withPage(async (page) => {
-        await navigateToTarget(page, "/");
-        // Navigate to sign-in page
-        await page.goto("https://www.target.com/account/login", {
-            waitUntil: "domcontentloaded",
-            timeout: 30000,
-        });
-        await page.waitForTimeout(2000);
-        // Check if already logged in
-        const accountLink = await page.$('[data-test="accountNav-link"]');
-        if (accountLink) {
-            const text = await accountLink.textContent();
-            if (text && !text.toLowerCase().includes("sign in")) {
-                const name = text.trim();
-                saveAuth({ email, loggedInAt: new Date().toISOString(), name });
-                return ok(`Already logged in as ${name}`);
-            }
-        }
-        // Fill email
-        const emailInput = await page.waitForSelector('input[id="username"], input[name="username"], input[type="email"]', { timeout: 15000 });
-        await emailInput.click();
-        await emailInput.fill(email);
-        // Some Target login flows show email + continue, then password
-        const continueBtn = await page.$('button[id="login"]');
-        if (continueBtn) {
-            await continueBtn.click();
-            await page.waitForTimeout(1500);
-        }
-        // Fill password
-        const passwordInput = await page.waitForSelector('input[id="password"], input[name="password"], input[type="password"]', { timeout: 10000 });
-        await passwordInput.click();
-        await passwordInput.fill(password);
-        // Submit
-        const submitBtn = await page.waitForSelector('button[id="login"], button[type="submit"]', { timeout: 5000 });
-        await submitBtn.click();
-        // Wait for navigation
-        await page.waitForTimeout(3000);
-        // Check for errors
-        const errorEl = await page.$('[data-test="errorMessage"], .error-message, [class*="error"]');
-        if (errorEl) {
-            const errorText = await errorEl.textContent();
-            if (errorText && errorText.trim().length > 0) {
-                return err(`Login failed: ${errorText.trim()}`);
-            }
-        }
-        // Detect success — URL change or account element
-        const currentUrl = page.url();
-        if (currentUrl.includes("/account/login") ||
-            currentUrl.includes("/login")) {
-            return err("Login may have failed — still on login page. Check credentials or try with headless=false.");
-        }
-        // Try to get name
-        let name;
-        try {
-            const nameEl = await page.$('[data-test="accountNav-link"], .account-name');
-            if (nameEl)
-                name = (await nameEl.textContent())?.trim();
-        }
-        catch { }
-        await saveSessionCookies();
-        saveAuth({ email, loggedInAt: new Date().toISOString(), name });
-        return ok(`Successfully logged in as ${name ?? email}`);
-    }, headless);
-}
-async function handleLogout() {
-    clearCookies();
-    return ok("Logged out. Session cookies cleared.");
-}
 async function handleSearchProducts(query, category, minPrice, maxPrice, sortBy, limit = 10) {
     return withPage(async (page) => {
         const sortMap = {
@@ -353,6 +250,7 @@ async function handleSearchProducts(query, category, minPrice, maxPrice, sortBy,
         return ok(lines.join("\n"));
     });
 }
+
 async function handleGetProduct(url, tcin) {
     if (!url && !tcin) {
         return err("Provide either url or tcin");
@@ -412,6 +310,7 @@ async function handleGetProduct(url, tcin) {
         return ok(lines.join("\n"));
     });
 }
+
 async function handleCheckStoreAvailability(tcin, url, zipCode) {
     if (!tcin && !url) {
         return err("Provide either tcin or url");
@@ -476,285 +375,7 @@ async function handleCheckStoreAvailability(tcin, url, zipCode) {
         return ok(lines.join("\n"));
     });
 }
-async function handleAddToCart(url, tcin, quantity = 1, fulfillment = "shipping") {
-    if (!isLoggedIn()) {
-        return err("Not logged in. Use the `login` tool first.");
-    }
-    if (!url && !tcin) {
-        return err("Provide either url or tcin");
-    }
-    return withPage(async (page) => {
-        const targetUrl = url ?? `https://www.target.com/p/-/A-${tcin}`;
-        await page.goto(targetUrl, {
-            waitUntil: "domcontentloaded",
-            timeout: 30000,
-        });
-        await page.waitForTimeout(2000);
-        // Adjust quantity if > 1
-        if (quantity > 1) {
-            try {
-                const qtyInput = await page.$('[data-test="quantity-input"], input[aria-label*="Quantity"], select[name="quantity"]');
-                if (qtyInput) {
-                    await qtyInput.fill(String(quantity));
-                }
-            }
-            catch {
-                // Ignore quantity adjustment errors
-            }
-        }
-        // Select fulfillment method
-        if (fulfillment === "pickup") {
-            try {
-                const pickupBtn = await page.$('[data-test="fulfillment-option-pickup"], [aria-label*="pickup"]');
-                if (pickupBtn)
-                    await pickupBtn.click();
-                await page.waitForTimeout(500);
-            }
-            catch {
-                // Ignore
-            }
-        }
-        // Click Add to Cart
-        const addBtn = await page.waitForSelector('[data-test="shoppingCartButton"], [aria-label*="Add to cart"], button[class*="AddToCart"]', { timeout: 10000 });
-        const btnText = await addBtn.textContent();
-        if (btnText?.toLowerCase().includes("out of stock") || btnText?.toLowerCase().includes("unavailable")) {
-            return err("Item is out of stock or unavailable");
-        }
-        await addBtn.click();
-        await page.waitForTimeout(3000);
-        // Confirm added — look for cart confirmation modal or count change
-        const confirmation = await page.$('[data-test="cart-count-bubble"], [aria-label*="items in cart"], [class*="CartCount"]');
-        const count = confirmation ? await confirmation.textContent() : null;
-        return ok(`Successfully added to cart (${fulfillment}).\n` +
-            `Quantity: ${quantity}\n` +
-            `Cart count: ${count ?? "updated"}\n` +
-            `Product URL: ${targetUrl}`);
-    });
-}
-async function handleViewCart() {
-    if (!isLoggedIn()) {
-        return err("Not logged in. Use the `login` tool first.");
-    }
-    return withPage(async (page) => {
-        await page.goto("https://www.target.com/cart", {
-            waitUntil: "domcontentloaded",
-            timeout: 30000,
-        });
-        await page.waitForTimeout(2000);
-        const cart = await page.evaluate(() => {
-            const emptyMsg = document.querySelector('[data-test="empty-cart-message"], [class*="EmptyCart"]');
-            if (emptyMsg)
-                return { empty: true, items: [], subtotal: "" };
-            const itemEls = Array.from(document.querySelectorAll('[data-test="cart-item"], [class*="CartItem"]'));
-            const items = itemEls.map((item) => {
-                const title = item.querySelector('[data-test="product-title"], [class*="ProductTitle"]')
-                    ?.textContent?.trim() ?? "";
-                const price = item.querySelector('[data-test="cart-item-price"], [class*="Price"]')
-                    ?.textContent?.trim() ?? "";
-                const qty = item.querySelector('[data-test="quantity-input"], [class*="Quantity"]')
-                    ?.textContent?.trim() ?? "1";
-                return { title, price, qty };
-            });
-            const subtotalEl = document.querySelector('[data-test="cart-subtotal"], [class*="Subtotal"]');
-            const subtotal = subtotalEl?.textContent?.trim() ?? "";
-            return { empty: false, items, subtotal };
-        });
-        if (cart.empty) {
-            return ok("Cart is empty.");
-        }
-        const lines = [`**Cart (${cart.items.length} item${cart.items.length !== 1 ? "s" : ""})**\n`];
-        cart.items.forEach((item, i) => {
-            lines.push(`${i + 1}. ${item.title}\n   Price: ${item.price}  Qty: ${item.qty}`);
-        });
-        if (cart.subtotal)
-            lines.push(`\nSubtotal: ${cart.subtotal}`);
-        return ok(lines.join("\n"));
-    });
-}
-async function handleClearCart() {
-    if (!isLoggedIn()) {
-        return err("Not logged in. Use the `login` tool first.");
-    }
-    return withPage(async (page) => {
-        await page.goto("https://www.target.com/cart", {
-            waitUntil: "domcontentloaded",
-            timeout: 30000,
-        });
-        await page.waitForTimeout(2000);
-        let removed = 0;
-        // Remove items one by one
-        while (true) {
-            const removeBtn = await page.$('[data-test="cart-item-delete"], [aria-label*="Remove"], button[class*="Remove"]');
-            if (!removeBtn)
-                break;
-            await removeBtn.click();
-            await page.waitForTimeout(1500);
-            // Confirm removal modal if present
-            const confirmBtn = await page.$('[data-test="modal-confirm"], [aria-label*="Confirm"]');
-            if (confirmBtn) {
-                await confirmBtn.click();
-                await page.waitForTimeout(1000);
-            }
-            removed++;
-            if (removed > 50)
-                break; // safety guard
-        }
-        if (removed === 0) {
-            return ok("Cart was already empty.");
-        }
-        return ok(`Removed ${removed} item${removed !== 1 ? "s" : ""} from cart.`);
-    });
-}
-async function handleCheckout(confirm) {
-    if (!isLoggedIn()) {
-        return err("Not logged in. Use the `login` tool first.");
-    }
-    return withPage(async (page) => {
-        // First view cart
-        await page.goto("https://www.target.com/cart", {
-            waitUntil: "domcontentloaded",
-            timeout: 30000,
-        });
-        await page.waitForTimeout(2000);
-        const cartSummary = await page.evaluate(() => {
-            const items = Array.from(document.querySelectorAll('[data-test="cart-item"], [class*="CartItem"]')).map((item) => {
-                const title = item.querySelector('[data-test="product-title"]')?.textContent?.trim() ?? "";
-                const price = item.querySelector('[data-test="cart-item-price"]')?.textContent?.trim() ?? "";
-                return `${title} — ${price}`;
-            });
-            const subtotal = document.querySelector('[data-test="cart-subtotal"]')?.textContent?.trim() ?? "";
-            const tax = document.querySelector('[data-test="cart-tax"]')?.textContent?.trim() ?? "";
-            const total = document.querySelector('[data-test="cart-total"]')?.textContent?.trim() ?? "";
-            return { items, subtotal, tax, total };
-        });
-        if (cartSummary.items.length === 0) {
-            return err("Cart is empty. Add items before checking out.");
-        }
-        const summary = [
-            `**Order Summary (${cartSummary.items.length} item${cartSummary.items.length !== 1 ? "s" : ""})**\n`,
-            ...cartSummary.items.map((item, i) => `${i + 1}. ${item}`),
-            "",
-            cartSummary.subtotal ? `Subtotal: ${cartSummary.subtotal}` : "",
-            cartSummary.tax ? `Tax: ${cartSummary.tax}` : "",
-            cartSummary.total ? `Total: ${cartSummary.total}` : "",
-        ].filter(Boolean);
-        if (!confirm) {
-            return ok(summary.join("\n") +
-                "\n\n⚠️  This is a preview. Call `checkout` with `confirm: true` to place the order.");
-        }
-        // Proceed to checkout
-        const checkoutBtn = await page.waitForSelector('[data-test="checkout-button"], button[class*="Checkout"]', { timeout: 10000 });
-        await checkoutBtn.click();
-        await page.waitForTimeout(3000);
-        const currentUrl = page.url();
-        if (!currentUrl.includes("/checkout")) {
-            return err("Failed to navigate to checkout. May require additional verification.");
-        }
-        // At checkout page — try to place order
-        const placeOrderBtn = await page.$('[data-test="place-order-button"], button[class*="PlaceOrder"]');
-        if (!placeOrderBtn) {
-            return ok(summary.join("\n") +
-                "\n\n⚠️  Reached checkout page but could not auto-submit. Please complete manually at: " +
-                currentUrl);
-        }
-        await placeOrderBtn.click();
-        await page.waitForTimeout(5000);
-        const confirmationUrl = page.url();
-        const orderConfirmation = await page.evaluate(() => {
-            const orderNum = document.querySelector('[data-test="order-number"], [class*="OrderNumber"]')?.textContent?.trim();
-            return { orderNum };
-        });
-        return ok(summary.join("\n") +
-            "\n\n✅ Order placed successfully!\n" +
-            (orderConfirmation.orderNum ? `Order #: ${orderConfirmation.orderNum}\n` : "") +
-            `Confirmation URL: ${confirmationUrl}`);
-    });
-}
-async function handleGetOrders(limit) {
-    if (!isLoggedIn()) {
-        return err("Not logged in. Use the `login` tool first.");
-    }
-    return withPage(async (page) => {
-        await page.goto("https://www.target.com/account/orders", {
-            waitUntil: "domcontentloaded",
-            timeout: 30000,
-        });
-        await page.waitForTimeout(2500);
-        try {
-            await page.waitForSelector('[data-test="order-summary"], [class*="OrderCard"], [class*="OrderHistory"]', { timeout: 15000 });
-        }
-        catch {
-            return err("Failed to load orders page. Make sure you are logged in.");
-        }
-        const orders = await page.evaluate((limit) => {
-            const orderEls = Array.from(document.querySelectorAll('[data-test="order-summary"], [class*="OrderCard"], [class*="order-card"]')).slice(0, limit);
-            return orderEls.map((el) => {
-                const orderId = el.querySelector('[data-test="order-number"], [class*="OrderNumber"]')
-                    ?.textContent?.trim() ?? "";
-                const date = el.querySelector('[data-test="order-date"], [class*="OrderDate"]')
-                    ?.textContent?.trim() ?? "";
-                const total = el.querySelector('[data-test="order-total"], [class*="OrderTotal"]')
-                    ?.textContent?.trim() ?? "";
-                const status = el.querySelector('[data-test="order-status"], [class*="OrderStatus"]')
-                    ?.textContent?.trim() ?? "";
-                const itemCount = el.querySelector('[data-test="order-item-count"]')
-                    ?.textContent?.trim() ?? "";
-                return { orderId, date, total, status, itemCount };
-            });
-        }, limit);
-        if (orders.length === 0) {
-            return ok("No orders found.");
-        }
-        const lines = [`**Order History (${orders.length} orders)**\n`];
-        orders.forEach((order, i) => {
-            lines.push(`${i + 1}. Order ${order.orderId || "N/A"}\n` +
-                `   Date: ${order.date || "N/A"}\n` +
-                `   Total: ${order.total || "N/A"}\n` +
-                `   Status: ${order.status || "N/A"}\n` +
-                (order.itemCount ? `   Items: ${order.itemCount}\n` : ""));
-        });
-        return ok(lines.join("\n"));
-    });
-}
-async function handleTrackOrder(orderId) {
-    if (!isLoggedIn()) {
-        return err("Not logged in. Use the `login` tool first.");
-    }
-    return withPage(async (page) => {
-        await page.goto(`https://www.target.com/account/orders/${orderId}`, {
-            waitUntil: "domcontentloaded",
-            timeout: 30000,
-        });
-        await page.waitForTimeout(2000);
-        // Try order detail page
-        const tracking = await page.evaluate(() => {
-            const statusEl = document.querySelector('[data-test="order-status"], [class*="TrackingStatus"]');
-            const status = statusEl?.textContent?.trim() ?? "";
-            const trackingNumEl = document.querySelector('[data-test="tracking-number"], [class*="TrackingNumber"]');
-            const trackingNum = trackingNumEl?.textContent?.trim() ?? "";
-            const estimatedDeliveryEl = document.querySelector('[data-test="estimated-delivery"], [class*="EstimatedDelivery"]');
-            const estimatedDelivery = estimatedDeliveryEl?.textContent?.trim() ?? "";
-            const carrierEl = document.querySelector('[data-test="carrier-name"], [class*="Carrier"]');
-            const carrier = carrierEl?.textContent?.trim() ?? "";
-            const itemEls = Array.from(document.querySelectorAll('[data-test="order-item"], [class*="OrderItem"]')).map((el) => el.querySelector("img, [class*='title']")?.textContent?.trim() ?? "").filter(Boolean);
-            return { status, trackingNum, estimatedDelivery, carrier, items: itemEls };
-        });
-        const lines = [`**Order Tracking — #${orderId}**\n`];
-        lines.push(`Status: ${tracking.status || "N/A"}`);
-        if (tracking.carrier)
-            lines.push(`Carrier: ${tracking.carrier}`);
-        if (tracking.trackingNum)
-            lines.push(`Tracking #: ${tracking.trackingNum}`);
-        if (tracking.estimatedDelivery)
-            lines.push(`Estimated Delivery: ${tracking.estimatedDelivery}`);
-        if (tracking.items.length > 0) {
-            lines.push(`\nItems:`);
-            tracking.items.forEach((item) => lines.push(`  - ${item}`));
-        }
-        lines.push(`\nURL: ${page.url()}`);
-        return ok(lines.join("\n"));
-    });
-}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function ok(text) {
     return { content: [{ type: "text", text }] };
@@ -762,6 +383,7 @@ function ok(text) {
 function err(text) {
     return { content: [{ type: "text", text: `Error: ${text}` }], isError: true };
 }
+
 // ─── Start server ─────────────────────────────────────────────────────────────
 async function main() {
     const transport = new StdioServerTransport();
@@ -772,4 +394,3 @@ main().catch((e) => {
     process.stderr.write(`Fatal: ${e}\n`);
     process.exit(1);
 });
-//# sourceMappingURL=index.js.map
